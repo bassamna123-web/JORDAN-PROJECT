@@ -555,14 +555,27 @@ function calc(){
   const T=S.transfers,E=S.expenses,A=S.advances,I=allInvoices(),st=settings();
   const sum=(a,f)=>a.reduce((s,x)=>s+f(x),0);
   const dinar=sum(T,t=>num(t.dinar)), dollar=sum(T,t=>num(t.dollar));
-  const cD=T.filter(t=>num(t.dinar)>0&&num(t.dinarRate)>0), cU=T.filter(t=>num(t.dollar)>0&&num(t.dollarRate)>0);
-  const dinarConv=sum(cD,t=>num(t.dinar)), dollarConv=sum(cU,t=>num(t.dollar));
-  const cDU=T.filter(t=>num(t.dinar)>0&&!(num(t.dinarRate)>0)&&num(t.dinarUsdRate)>0), cUJ=T.filter(t=>num(t.dollar)>0&&!(num(t.dollarRate)>0)&&num(t.dollarJodRate)>0);
-  const dinarOut=dinarConv+sum(cDU,t=>num(t.dinar)), dollarOut=dollarConv+sum(cUJ,t=>num(t.dollar));
-  const usdFromJod=sum(cDU,t=>xr(num(t.dinar)*num(t.dinarUsdRate))), jodFromUsd=sum(cUJ,t=>xr(num(t.dollar)*num(t.dollarJodRate)));
+  const convs=[];
+  T.forEach(t=>{
+    const d=num(t.dinar),u=num(t.dollar),ps=Array.isArray(t.parts)?t.parts:[];
+    if(d>0){
+      if(num(t.dinarRate)>0)convs.push({f:"JOD",to:"ILS",a:d,r:num(t.dinarRate)});
+      else if(num(t.dinarUsdRate)>0)convs.push({f:"JOD",to:"USD",a:d,r:num(t.dinarUsdRate)});
+      else ps.forEach(q=>{if(q.cur==="dinar"&&num(q.amt)>0&&num(q.rate)>0&&(q.to==="ILS"||q.to==="USD"))convs.push({f:"JOD",to:q.to,a:num(q.amt),r:num(q.rate)})});
+    }
+    if(u>0){
+      if(num(t.dollarRate)>0)convs.push({f:"USD",to:"ILS",a:u,r:num(t.dollarRate)});
+      else if(num(t.dollarJodRate)>0)convs.push({f:"USD",to:"JOD",a:u,r:num(t.dollarJodRate)});
+      else ps.forEach(q=>{if(q.cur==="dollar"&&num(q.amt)>0&&num(q.rate)>0&&(q.to==="ILS"||q.to==="JOD"))convs.push({f:"USD",to:q.to,a:num(q.amt),r:num(q.rate)})});
+    }
+  });
+  const cvD=convs.filter(c=>c.f==="JOD"&&c.to==="ILS"), cvU=convs.filter(c=>c.f==="USD"&&c.to==="ILS");
+  const dinarConv=sum(cvD,c=>c.a), dollarConv=sum(cvU,c=>c.a);
+  const dinarOut=sum(convs.filter(c=>c.f==="JOD"),c=>c.a), dollarOut=sum(convs.filter(c=>c.f==="USD"),c=>c.a);
+  const usdFromJod=sum(convs.filter(c=>c.f==="JOD"&&c.to==="USD"),c=>xr(c.a*c.r)), jodFromUsd=sum(convs.filter(c=>c.f==="USD"&&c.to==="JOD"),c=>xr(c.a*c.r));
   const payBy={ILS:0,JOD:0,USD:0};
   Object.keys(S.payroll).forEach(id=>{const p=S.payroll[id];if(p&&p.paid){const k=CURS[p.givenCur]?p.givenCur:"USD";payBy[k]+=has(p.given)?num(p.given):num(p.amount)}});
-  const shD=sum(cD,t=>num(t.dinar)*num(t.dinarRate)), shU=sum(cU,t=>num(t.dollar)*num(t.dollarRate));
+  const shD=sum(cvD,c=>c.a*c.r), shU=sum(cvU,c=>c.a*c.r);
   const shekelIn=sum(T,t=>num(t.shekel));
   const shekel=shD+shU;
   const expBy={},inBy={},outBy={};
@@ -644,12 +657,30 @@ function renderSummary(){
 
 const legD=r=>num(r.dinar)>0?(num(r.dinarRate)>0?"ILS":(num(r.dinarUsdRate)>0?"USD":"")):null;
 const legU=r=>num(r.dollar)>0?(num(r.dollarRate)>0?"ILS":(num(r.dollarJodRate)>0?"JOD":"")):null;
-const pending=r=>legD(r)===""||legU(r)==="";
+const partsOf=(r,c)=>(Array.isArray(r.parts)?r.parts:[]).map((q,i)=>Object.assign({i},q)).filter(q=>q.cur===c);
+const wholeD=r=>num(r.dinarRate)>0||num(r.dinarUsdRate)>0, wholeU=r=>num(r.dollarRate)>0||num(r.dollarJodRate)>0;
+const remD=r=>(!(num(r.dinar)>0)||wholeD(r))?0:xr(num(r.dinar)-partsOf(r,"dinar").reduce((s,q)=>s+num(q.amt),0));
+const remU=r=>(!(num(r.dollar)>0)||wholeU(r))?0:xr(num(r.dollar)-partsOf(r,"dollar").reduce((s,q)=>s+num(q.amt),0));
+const pending=r=>remD(r)>0.004||remU(r)>0.004;
+const shekelOf=r=>num(r.dinar)*num(r.dinarRate)+num(r.dollar)*num(r.dollarRate)+(wholeD(r)?0:partsOf(r,"dinar").filter(q=>q.to==="ILS").reduce((s,q)=>s+num(q.amt)*num(q.rate),0))+(wholeU(r)?0:partsOf(r,"dollar").filter(q=>q.to==="ILS").reduce((s,q)=>s+num(q.amt)*num(q.rate),0));
+const partsHtml=(r,withDel)=>{
+  const L={dinar:"دينار",dollar:"دولار"},T2={ILS:"₪",USD:"$",JOD:"دينار"};
+  const out=[];
+  ["dinar","dollar"].forEach(c=>{ if(c==="dinar"?wholeD(r):wholeU(r))return;
+    partsOf(r,c).forEach(q=>out.push(`<div style="min-width:230px">${fmt(q.amt)} ${L[c]} ← ${fmt(xr(num(q.amt)*num(q.rate)))} ${T2[q.to]} <span class="muted">(سعر ${fmt(q.rate,4)}${q.date?" · "+esc(q.date):""})</span>${withDel?` <button class="btn danger small" type="button" data-act="delpart" data-id="${esc(r.id)}" data-i="${q.i}" title="حذف هذه الدفعة">×</button>`:""}</div>`));
+  });
+  const m=[];if(remD(r)>0.004&&partsOf(r,"dinar").length)m.push("متبقي "+fmt(remD(r))+" دينار");if(remU(r)>0.004&&partsOf(r,"dollar").length)m.push("متبقي "+fmt(remU(r))+" دولار");
+  if(m.length)out.push(`<div><b>${m.join(" · ")}</b></div>`);
+  return out.join("");
+};
 const convBtns=r=>{
   const id=esc(r.id), b=(f,t)=>`<button class="btn small" type="button" data-act="convert" data-tab="transfers" data-id="${id}" data-f="${f}">${t}</button>`;
   let h="";
-  if(legD(r)==="")h+=b("dinarRate","دينار إلى شيقل")+b("dinarUsdRate","دينار إلى دولار");
-  if(legU(r)==="")h+=b("dollarRate","دولار إلى شيقل")+b("dollarJodRate","دولار إلى دينار");
+  const pb=(c,t)=>`<button class="btn small" type="button" data-act="part" data-id="${id}" data-c="${c}">${t}</button>`;
+  if(legD(r)===""&&!partsOf(r,"dinar").length)h+=b("dinarRate","دينار إلى شيقل")+b("dinarUsdRate","دينار إلى دولار");
+  if(legU(r)===""&&!partsOf(r,"dollar").length)h+=b("dollarRate","دولار إلى شيقل")+b("dollarJodRate","دولار إلى دينار");
+  if(remD(r)>0.004)h+=pb("dinar","تحويل جزء من الدينار");
+  if(remU(r)>0.004)h+=pb("dollar","تحويل جزء من الدولار");
   return h;
 };
 function table(cols,rows,tab,withActions=true){
@@ -682,8 +713,9 @@ const COLS={
     {h:"دولار",n:1,f:r=>has(r.dollar)?fmt(r.dollar):""},
     {h:"سعر الدولار",n:1,f:r=>num(r.dollar)>0?(num(r.dollarRate)>0?fmt(r.dollarRate,4):"—"):""},
     {h:"محوّل لعملة ثانية",n:1,f:r=>{const p=[];if(legD(r)==="USD")p.push(fmt(xr(num(r.dinar)*num(r.dinarUsdRate)))+" $ (سعر "+fmt(r.dinarUsdRate,4)+")");if(legU(r)==="JOD")p.push(fmt(xr(num(r.dollar)*num(r.dollarJodRate)))+" دينار (سعر "+fmt(r.dollarJodRate,4)+")");return p.join("<br>")}},
-    {h:"الشيقل",n:1,f:r=>{const v=num(r.dinar)*num(r.dinarRate)+num(r.dollar)*num(r.dollarRate);return v>0?fmt(v):""}},
-    {h:"الحالة",f:r=>(!(num(r.dinar)>0)&&!(num(r.dollar)>0)&&num(r.shekel)>0)?'<span class="pill ok">مستلمة بالشيقل</span>':pending(r)?'<span class="pill low">بانتظار التحويل</span>':'<span class="pill ok">محوّلة</span>',c:1},
+    {h:"تحويلات جزئية",f:r=>partsHtml(r,true)},
+    {h:"الشيقل",n:1,f:r=>{const v=shekelOf(r);return v>0?fmt(v):""}},
+    {h:"الحالة",f:r=>(!(num(r.dinar)>0)&&!(num(r.dollar)>0)&&num(r.shekel)>0)?'<span class="pill ok">مستلمة بالشيقل</span>':pending(r)?`<span class="pill low">${(partsOf(r,"dinar").length||partsOf(r,"dollar").length)?"تحويل جزئي":"بانتظار التحويل"}</span>`:'<span class="pill ok">محوّلة</span>',c:1},
     {h:"أضافه",f:r=>esc(nameOf(r))}
   ],
   expenses:[
@@ -713,7 +745,7 @@ const COLS={
 };
 const CSVC={
   exchanges:[["التاريخ",r=>r.date],["من عملة",r=>(CURS[r.from]||{}).n||r.from],["المبلغ المحوّل",r=>r.fromAmt],["إلى عملة",r=>(CURS[r.to]||{}).n||r.to],["المبلغ المستلم",r=>r.toAmt],["السعر",r=>r.rate],["ملاحظة",r=>r.note]],
-  transfers:[["التاريخ",r=>r.date],["المرسل / ملاحظة",r=>r.note],["شيقل مستلم",r=>r.shekel],["دينار",r=>r.dinar],["سعر الدينار",r=>r.dinarRate],["دولار",r=>r.dollar],["سعر الدولار",r=>r.dollarRate],["شيقل",r=>num(r.dinar)*num(r.dinarRate)+num(r.dollar)*num(r.dollarRate)],["دينار إلى دولار (الناتج)",r=>legD(r)==="USD"?xr(num(r.dinar)*num(r.dinarUsdRate)):""],["سعر الدينار لدولار",r=>r.dinarUsdRate],["دولار إلى دينار (الناتج)",r=>legU(r)==="JOD"?xr(num(r.dollar)*num(r.dollarJodRate)):""],["سعر الدولار لدينار",r=>r.dollarJodRate]],
+  transfers:[["التاريخ",r=>r.date],["المرسل / ملاحظة",r=>r.note],["شيقل مستلم",r=>r.shekel],["دينار",r=>r.dinar],["سعر الدينار",r=>r.dinarRate],["دولار",r=>r.dollar],["سعر الدولار",r=>r.dollarRate],["شيقل",r=>shekelOf(r)],["تحويلات جزئية",r=>partsHtml(r,false).replace(/<[^>]+>/g," ").replace(/\s+/g," ").trim()],["دينار إلى دولار (الناتج)",r=>legD(r)==="USD"?xr(num(r.dinar)*num(r.dinarUsdRate)):""],["سعر الدينار لدولار",r=>r.dinarUsdRate],["دولار إلى دينار (الناتج)",r=>legU(r)==="JOD"?xr(num(r.dollar)*num(r.dollarJodRate)):""],["سعر الدولار لدينار",r=>r.dollarJodRate]],
   expenses:[["التاريخ",r=>r.date],["التصنيف",r=>r.category],["البيان",r=>r.desc],["العملة",r=>CURS[cur(r)].n],["المبلغ",r=>r.amount],["ملاحظات",r=>r.note]],
   advances:[["التاريخ",r=>r.date],["السيارة",r=>r.car],["رقم السيارة / السائق",r=>carLabel(r.car)],["المبلغ (شيقل)",r=>r.amount],["ملاحظات",r=>r.note]],
   invoices:[["التاريخ",r=>r.date],["السيارة",r=>r.car],["رقم السيارة / السائق",r=>carLabel(r.car)],["نوع المصروف",r=>r.type],["رقم الفاتورة",r=>r.no],["المبلغ (شيقل)",r=>r.amount],["ملاحظات",r=>r.note]]
@@ -742,7 +774,7 @@ function renderList(tab){
     rows=rows.map(r=>Object.assign({_p:"inv-"+ym(r.date)},r));
   }else{
     const sumCur=()=>CUR_CODES.map(k=>({k,v:rows.filter(r=>cur(r)===k).reduce((t,r)=>t+num(r.amount),0)})).filter(x=>x.v>0).map(x=>`<b>${fmt(x.v)} ${CURS[x.k].s}</b>`).join(" + ")||"<b>0</b>";
-    const tot=tab==="transfers"?`المحوّل للشيقل: <b>${fmt(rows.reduce((s,r)=>s+num(r.dinar)*num(r.dinarRate)+num(r.dollar)*num(r.dollarRate),0))} ₪</b> · مستلم بالشيقل: <b>${fmt(rows.reduce((s,r)=>s+num(r.shekel),0))} ₪</b>`:tab==="exchanges"?"":tab==="expenses"?`المجموع: ${sumCur()}`:`المجموع: <b>${fmt(rows.reduce((s,r)=>s+num(r.amount),0))} ₪</b>`;
+    const tot=tab==="transfers"?`المحوّل للشيقل: <b>${fmt(rows.reduce((s,r)=>s+shekelOf(r),0))} ₪</b> · مستلم بالشيقل: <b>${fmt(rows.reduce((s,r)=>s+num(r.shekel),0))} ₪</b>`:tab==="exchanges"?"":tab==="expenses"?`المجموع: ${sumCur()}`:`المجموع: <b>${fmt(rows.reduce((s,r)=>s+num(r.amount),0))} ₪</b>`;
     totals=`<div class="tools" style="justify-content:space-between;align-items:center"><p class="sub" style="margin:0">عدد السجلات: <b>${rows.length}</b>${tot?" · "+tot:""}</p>${exportBtn(tab)}</div>`;
     if(tab==="advances"){
       const st=settings();
@@ -1018,6 +1050,45 @@ async function payCsvSave(){
   try{await dl.save({filename:"رواتب "+payMonth+".csv",data:"﻿"+[head.map(q).join(",")].concat(lines).join("\r\n")})}catch(x){if(!x||x.code!=="declined")toast("ما انحفظ الملف")}
 }
 
+
+/* ---------- partial conversion dialog ---------- */
+function openPart(id,c){
+  const r=S.transfers.find(x=>x.id===id); if(!r)return;
+  const rem=c==="dinar"?remD(r):remU(r); if(!(rem>0))return;
+  const opts=c==="dinar"?[["ILS","شيقل ₪"],["USD","دولار $"]]:[["ILS","شيقل ₪"],["JOD","دينار"]];
+  let o=document.getElementById("partdlg"); if(o)o.remove();
+  o=document.createElement("div"); o.id="partdlg"; o.dir="rtl";
+  o.style.cssText="position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:50;display:flex;align-items:center;justify-content:center;padding:16px";
+  const f=(l,i,t,v,st)=>`<div class="fld"><label for="${i}">${l}</label><input id="${i}" type="${t}" value="${v}" ${st||""}></div>`;
+  o.innerHTML=`<div class="panel" style="max-width:420px;width:100%;margin:0">
+    <h3>تحويل جزء من ${c==="dinar"?"الدينار":"الدولار"}</h3>
+    <p class="sub">${esc(r.note||"")} · المتبقي: <b>${fmt(rem)}</b> ${c==="dinar"?"دينار":"دولار"}</p>
+    <div class="form" style="grid-template-columns:1fr 1fr">
+      ${f("المبلغ المحوّل","pd-amt","number",rem,'step="0.01" inputmode="decimal"')}
+      <div class="fld"><label for="pd-to">إلى</label><select id="pd-to">${opts.map(x=>`<option value="${x[0]}">${x[1]}</option>`).join("")}</select></div>
+      ${f("السعر (1 = كم؟)","pd-rate","number","",'step="0.0001" inputmode="decimal"')}
+      ${f("التاريخ","pd-date","date",today())}
+    </div>
+    <p class="preview" id="pd-prev"></p>
+    <div class="actions"><button class="btn" id="pd-ok" type="button">حفظ</button><button class="btn ghost" id="pd-no" type="button">إلغاء</button><span class="msg" id="pd-msg"></span></div></div>`;
+  document.body.appendChild(o);
+  const q=s=>o.querySelector(s);
+  const prev=()=>{const a=num(q("#pd-amt").value),rt=num(q("#pd-rate").value),t=q("#pd-to").value;
+    q("#pd-prev").innerHTML=a>0&&rt>0?`الناتج: <b>${fmt(t==="ILS"?a*rt:xr(a*rt))}</b> ${t==="ILS"?"₪":t==="USD"?"$":"دينار"} · يتبقى <b>${fmt(Math.max(0,xr(rem-a)))}</b>`:""};
+  o.addEventListener("input",prev); q("#pd-rate").focus();
+  const close=()=>o.remove();
+  q("#pd-no").onclick=close; o.addEventListener("click",e=>{if(e.target===o)close()});
+  q("#pd-ok").onclick=async()=>{
+    const a=num(q("#pd-amt").value),rt=num(q("#pd-rate").value),msg=q("#pd-msg");
+    if(!(a>0))return msg.textContent="اكتب المبلغ.";
+    if(a>rem+0.004)return msg.textContent="المبلغ أكبر من المتبقي ("+fmt(rem)+").";
+    if(!(rt>0))return msg.textContent="اكتب سعر الصرف.";
+    const base=Object.assign({},r);delete base.id;
+    base.parts=(r.parts||[]).concat([{cur:c,to:q("#pd-to").value,amt:xr(a),rate:rt,date:q("#pd-date").value||today(),ts:Date.now()}]);
+    try{await db.collection("transfers").doc(id).set(base);toast("انحفظ التحويل");close()}catch(x){msg.textContent="ما انحفظ."}
+  };
+}
+
 /* ---------- events ---------- */
 document.addEventListener("click",async e=>{
   const g=e.target.closest("[data-tab-go]");
@@ -1034,6 +1105,14 @@ document.addEventListener("click",async e=>{
     startEdit(tab,id,path);
     const f=b.dataset.f||"dinarRate";
     const el=$("#transfers-"+f); if(el)setTimeout(()=>el.focus(),350);
+  }
+  else if(act==="part")openPart(id,b.dataset.c);
+  else if(act==="delpart"){
+    if(b.classList.contains("armed")){
+      const r=S.transfers.find(x=>x.id===id);
+      if(r){const base=Object.assign({},r);delete base.id;base.parts=(r.parts||[]).filter((_,k)=>k!==Number(b.dataset.i));
+        try{await db.collection("transfers").doc(id).set(base);toast("انحذفت الدفعة")}catch(x){toast("ما انحذفت")}}
+    }else{b.classList.add("armed");b.textContent="تأكيد";setTimeout(()=>{if(b.isConnected){b.classList.remove("armed");b.textContent="×"}},3000)}
   }
   else if(act==="del"){
     if(b.classList.contains("armed")){removeRow(tab,id,path)}
