@@ -184,6 +184,66 @@ tr.paid td{background:var(--good-bg)}
 
 <script>
 (function(){
+var KEY="jordan-accounts-v1";
+function load(){try{return JSON.parse(localStorage.getItem(KEY))||{}}catch(e){return {}}}
+var store=load();
+function save(){try{localStorage.setItem(KEY,JSON.stringify(store))}catch(e){alert("ما قدر يحفظ على الجهاز (المساحة ممتلئة أو التصفح الخاص).")}}
+var lis=[];
+function rid(){return Math.random().toString(36).slice(2,12)+Math.random().toString(36).slice(2,12)}
+function notify(){lis.slice().forEach(function(f){try{f()}catch(e){}})}
+function mkSnap(path,order,lim){
+  var c=store[path]||{};var docs=Object.keys(c).map(function(id){return {id:id,data:function(){return JSON.parse(JSON.stringify(c[id]))}}});
+  if(order)docs.sort(function(a,b){return String(b.data()[order]||"").localeCompare(String(a.data()[order]||""))});
+  if(lim)docs=docs.slice(0,lim);
+  return {docs:docs,size:docs.length};
+}
+function colRef(path,order,lim){
+  return {
+    orderBy:function(f){return colRef(path,f,lim)},
+    limit:function(n){return colRef(path,order,n)},
+    onSnapshot:function(ok){var f=function(){ok(mkSnap(path,order,lim))};lis.push(f);setTimeout(f,0);return function(){lis=lis.filter(function(x){return x!==f})}},
+    add:function(d){var id=rid();(store[path]=store[path]||{})[id]=d;save();notify();return Promise.resolve({id:id})},
+    doc:function(id){return docRef(path,id)}
+  };
+}
+function docRef(c,id){
+  return {
+    set:function(d){(store[c]=store[c]||{})[id]=JSON.parse(JSON.stringify(d));save();notify();return Promise.resolve()},
+    delete:function(){if(store[c])delete store[c][id];save();notify();return Promise.resolve()},
+    get:function(){var d=(store[c]||{})[id];return Promise.resolve({exists:!!d,data:function(){return d}})},
+    onSnapshot:function(ok){var f=function(){var d=(store[c]||{})[id];ok({exists:!!d,data:function(){return d}})};lis.push(f);setTimeout(f,0);return function(){}}
+  };
+}
+var db={collection:colRef,doc:function(p){var i=p.indexOf("/");return docRef(p.slice(0,i),p.slice(i+1))}};
+var dl={save:function(o){var b=new Blob([o.data],{type:"text/csv;charset=utf-8"});var a=document.createElement("a");a.href=URL.createObjectURL(b);a.download=o.filename;document.body.appendChild(a);a.click();setTimeout(function(){URL.revokeObjectURL(a.href);a.remove()},1000);return Promise.resolve()}};
+window.claude={use:function(n){if(n==="db")return Promise.resolve(db);if(n==="downloads")return Promise.resolve(dl);return Promise.reject(new Error("na"))}};
+/* backup tools */
+function bar(){
+  var d=document.createElement("div");d.dir="rtl";
+  d.style.cssText="position:fixed;bottom:12px;left:12px;z-index:20;display:flex;gap:6px;font:13px sans-serif";
+  d.innerHTML='<button id="bk-ex" style="padding:8px 12px;border-radius:8px;border:1px solid #1f4e78;background:#1f4e78;color:#fff;cursor:pointer">تصدير البيانات</button><button id="bk-im" style="padding:8px 12px;border-radius:8px;border:1px solid #1f4e78;background:#fff;color:#1f4e78;cursor:pointer">استيراد البيانات</button><input id="bk-f" type="file" accept=".json,application/json" hidden>';
+  document.body.appendChild(d);
+  document.getElementById("bk-ex").onclick=function(){
+    var t=new Date().toISOString().slice(0,10);
+    var b=new Blob([JSON.stringify({app:"jordan-accounts",v:1,collections:store})],{type:"application/json"});
+    var a=document.createElement("a");a.href=URL.createObjectURL(b);a.download="backup-"+t+".json";document.body.appendChild(a);a.click();setTimeout(function(){a.remove()},1000);
+  };
+  document.getElementById("bk-im").onclick=function(){document.getElementById("bk-f").click()};
+  document.getElementById("bk-f").onchange=function(e){
+    var f=e.target.files[0];if(!f)return;var r=new FileReader();
+    r.onload=function(){try{
+      var j=JSON.parse(r.result);if(!j.collections)throw 0;
+      if(Object.keys(store).length&&!confirm("بيستبدل البيانات الموجودة على هذا الجهاز بالملف. متابعة؟"))return;
+      store=j.collections;save();location.reload();
+    }catch(x){alert("الملف مش صحيح.")}};
+    r.readAsText(f);
+  };
+}
+if(document.body)bar();else document.addEventListener("DOMContentLoaded",bar);
+})();
+</script>
+<script>
+(function(){
 "use strict";
 const $=(s,r=document)=>r.querySelector(s);
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
